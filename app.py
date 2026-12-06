@@ -168,6 +168,11 @@ app = FastAPI(title="ChoreHarmony", lifespan=lifespan)
 # Public routes
 # ---------------------------------------------------------------------------
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
+
+
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, message: str = "", db: Session = Depends(get_db)):
     ensure_seed_data(db)
@@ -340,6 +345,7 @@ def respond_swap(
 
 @app.get("/chores", response_class=HTMLResponse)
 def list_chores(request: Request, message: str = "", db: Session = Depends(get_db)):
+    ensure_seed_data(db)
     chores = db.query(Chore).filter(Chore.is_active == True).all()
     users = db.query(User).filter(User.is_active == True).all()
     admin_logged_in = is_admin(request, db)
@@ -402,6 +408,7 @@ def delete_chore(
 
 @app.get("/members", response_class=HTMLResponse)
 def list_members(request: Request, message: str = "", db: Session = Depends(get_db)):
+    ensure_seed_data(db)
     users = db.query(User).filter(User.is_active == True).all()
     admin_logged_in = is_admin(request, db)
     return templates.TemplateResponse(
@@ -479,6 +486,7 @@ def deactivate_member(
 
 @app.get("/history", response_class=HTMLResponse)
 def history_view(request: Request, db: Session = Depends(get_db)):
+    ensure_seed_data(db)
     assignments = db.query(ChoreAssignment).order_by(
         ChoreAssignment.due_date.desc(),
         ChoreAssignment.id.desc()
