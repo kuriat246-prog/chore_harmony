@@ -512,6 +512,8 @@ def history_view(request: Request, db: Session = Depends(get_db)):
 
 @app.get("/settings", response_class=HTMLResponse)
 def settings_view(request: Request, message: str = "", db: Session = Depends(get_db)):
+    admin_logged_in = is_admin(request, db)
+    secret_keys = {"BREVO_API_KEY", "TELEGRAM_BOT_TOKEN", "SMTP_PASSWORD"}
     keys = [
         "REMINDER_HOUR", "REMINDER_MINUTE",
         "BREVO_API_KEY", "BREVO_SENDER_EMAIL",
@@ -519,8 +521,10 @@ def settings_view(request: Request, message: str = "", db: Session = Depends(get
         "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM",
         "APP_URL", "TIMEZONE"
     ]
-    settings_data = {k: get_setting(db, k, "") for k in keys}
-    admin_logged_in = is_admin(request, db)
+    settings_data = {
+        k: ("" if (k in secret_keys and not admin_logged_in) else get_setting(db, k, ""))
+        for k in keys
+    }
     return templates.TemplateResponse(
         request=request,
         name="settings.html",
