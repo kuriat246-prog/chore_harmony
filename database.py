@@ -13,8 +13,29 @@ load_dotenv()
 
 logger = logging.getLogger("chore_database")
 
-DATABASE_URL = os.getenv("DATABASE_URL", "").strip().strip('"').strip("'")
+RAW_DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if RAW_DATABASE_URL.startswith("DATABASE_URL="):
+    RAW_DATABASE_URL = RAW_DATABASE_URL.split("=", 1)[1].strip()
+if RAW_DATABASE_URL.startswith("psql "):
+    RAW_DATABASE_URL = RAW_DATABASE_URL[5:].strip()
+DATABASE_URL = RAW_DATABASE_URL.strip('"').strip("'").strip()
+
+# Ignore unedited .env.example placeholders
+if DATABASE_URL and ("ep-something.region.neon.tech" in DATABASE_URL or "username:password@" in DATABASE_URL):
+    logger.warning("Ignoring placeholder DATABASE_URL; falling back to SQLite.")
+    DATABASE_URL = ""
+
 IS_POSTGRES = False
+DB_CONFIG_ERROR = None
+
+
+def _sqlite_fallback():
+    if os.getenv("VERCEL"):
+        db_path = os.path.join(tempfile.gettempdir(), "chores.db")
+    else:
+        db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chores.db")
+    return f"sqlite:///{db_path}", {"check_same_thread": False}
+
 
 if DATABASE_URL:
     # Neon, Supabase, and Heroku often provide postgres:// URLs, but SQLAlchemy 2.0 requires postgresql://
@@ -23,21 +44,22 @@ if DATABASE_URL:
     IS_POSTGRES = DATABASE_URL.startswith("postgresql://")
     connect_args = {}
 else:
-    # Local SQLite fallback
-    # On Vercel, the root filesystem is read-only, so fallback to system temp dir if no DB URL is supplied
-    if os.getenv("VERCEL"):
-        DB_PATH = os.path.join(tempfile.gettempdir(), "chores.db")
-    else:
-        DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chores.db")
-    DATABASE_URL = f"sqlite:///{DB_PATH}"
-    connect_args = {"check_same_thread": False}
+    DATABASE_URL, connect_args = _sqlite_fallback()
 
 # Use NullPool on Vercel Serverless to avoid stale/dead pooled SSL connections across Lambda freezes
 engine_kwargs = {"connect_args": connect_args, "pool_pre_ping": True}
 if os.getenv("VERCEL") and IS_POSTGRES:
     engine_kwargs["poolclass"] = NullPool
 
-engine = create_engine(DATABASE_URL, **engine_kwargs)
+try:
+    engine = create_engine(DATABASE_URL, **engine_kwargs)
+except Exception as _eng_err:
+    DB_CONFIG_ERROR = f"{type(_eng_err).__name__}: {_eng_err}"
+    logger.error(f"Failed to create engine for configured DATABASE_URL, falling back to SQLite: {DB_CONFIG_ERROR}")
+    IS_POSTGRES = False
+    DATABASE_URL, connect_args = _sqlite_fallback()
+    engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 

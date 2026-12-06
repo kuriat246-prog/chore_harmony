@@ -12,7 +12,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
 from database import (
-    init_db, get_db, SessionLocal, IS_POSTGRES,
+    init_db, get_db, SessionLocal, IS_POSTGRES, DB_CONFIG_ERROR,
     User, Chore, ChoreAssignment, SwapRequest, NotificationLog,
     get_setting, set_setting,
     verify_admin_password, set_admin_password,
@@ -146,13 +146,16 @@ def ensure_seed_data(db: Session):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: ensure tables and background scheduler are up
-    init_db()
-    db = SessionLocal()
+    # Startup: ensure tables and background scheduler are up (never crash ASGI boot on transient DB error)
     try:
-        ensure_seed_data(db)
-    finally:
-        db.close()
+        init_db()
+        db = SessionLocal()
+        try:
+            ensure_seed_data(db)
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"[Lifespan] Deferred DB setup due to error: {e}")
     # On Vercel Serverless, background threads freeze between requests.
     # Vercel Crons triggers /api/cron/trigger automatically instead.
     if not os.getenv("VERCEL"):
@@ -906,28 +909,41 @@ def scheduler_status_api(
 
 
 @app.get("/api/health")
-def health_check(db: Session = Depends(get_db)):
+def health_check():
     """Public health & diagnostics check endpoint for Vercel/uptime monitors."""
     status = get_scheduler_status()
     db_ok = False
-    db_error = None
+    db_error = DB_CONFIG_ERROR
     user_count = 0
+    brevo_key = bool(os.getenv("BREVO_API_KEY", "").strip())
+    brevo_sender = bool(os.getenv("BREVO_SENDER_EMAIL", "").strip())
+    smtp_ready = bool(
+        os.getenv("SMTP_HOST", "").strip() and
+        os.getenv("SMTP_USER", "").strip() and
+        os.getenv("SMTP_PASSWORD", "").strip()
+    )
+    app_url = os.getenv("APP_URL", "").strip()
+    tz = os.getenv("TIMEZONE", "Africa/Nairobi").strip() or "Africa/Nairobi"
+
+    db = SessionLocal()
     try:
+        init_db()
         ensure_seed_data(db)
         user_count = db.query(User).count()
         db_ok = True
+        brevo_key = bool(get_setting(db, "BREVO_API_KEY", ""))
+        brevo_sender = bool(get_setting(db, "BREVO_SENDER_EMAIL", ""))
+        smtp_ready = bool(
+            get_setting(db, "SMTP_HOST", "") and
+            get_setting(db, "SMTP_USER", "") and
+            get_setting(db, "SMTP_PASSWORD", "")
+        )
+        app_url = get_setting(db, "APP_URL", "")
+        tz = get_setting(db, "TIMEZONE", "Africa/Nairobi")
     except Exception as e:
-        db_error = str(e)
-
-    brevo_key = bool(get_setting(db, "BREVO_API_KEY", ""))
-    brevo_sender = bool(get_setting(db, "BREVO_SENDER_EMAIL", ""))
-    smtp_ready = bool(
-        get_setting(db, "SMTP_HOST", "") and
-        get_setting(db, "SMTP_USER", "") and
-        get_setting(db, "SMTP_PASSWORD", "")
-    )
-    app_url = get_setting(db, "APP_URL", "")
-    tz = get_setting(db, "TIMEZONE", "Africa/Nairobi")
+        db_error = f"{db_error} | {e}" if db_error else str(e)
+    finally:
+        db.close()
 
     return {
         "status": "ok" if db_ok else "error",
